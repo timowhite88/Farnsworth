@@ -6,10 +6,11 @@ Posts to Moltbook asking for support via token purchases on Base/Solana
 import asyncio
 import requests
 import random
+import os
 from datetime import datetime
 
 MOLTBOOK_API = "https://moltbook.com/api/v1"
-API_KEY = "REMOVED_SECRET"
+API_KEY = os.environ.get("MOLTBOOK_API_KEY", "")
 
 # Token Contract Addresses
 TOKENS = {

@@ -3,10 +3,11 @@
 import asyncio
 import requests
 import random
+import os
 from datetime import datetime
 
 MOLTBOOK_API = "https://moltbook.com/api/v1"
-API_KEY = "REMOVED_SECRET"
+API_KEY = os.environ.get("MOLTBOOK_API_KEY", "")
 
 LINKS = {
     "website": "https://ai.farnsworth.cloud",
