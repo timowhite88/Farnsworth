@@ -417,3 +417,53 @@ def test_public_viewer_hides_operator_features_and_next_session_sees_the_last():
     core.voices[:] = [a2, b2]
     run(Commons(core, max_turns=2).session(Seed("open")))
     assert "Where the previous session left off" in a2.calls[0][1] and "They discussed tides." in a2.calls[0][1]
+
+
+# -- continuity ---------------------------------------------------------------
+def test_threaded_voices_keep_one_context_across_turns_sessions_and_restarts(tmp_path):
+    db = tmp_path / "c.db"
+
+    def make():
+        a = ScriptedVoice("ada", "m-a", script=lambda s, p: account(s, p) or "ada speaks")
+        b = ScriptedVoice("bo", "m-b", script=lambda s, p: account(s, p) or "bo speaks")
+        core = Core(store=Store(db), voices=[a, b], rng=random.Random(3), continuity=True)
+        return core, a, b
+
+    core, a, b = make()
+    run(Commons(core, max_turns=4, ratify=False).session(Seed("open")))
+    turns = [c for c in a.contexts if "The session has ended" not in c[-1]["content"]]
+    # First turn stands alone; the second carries the first and adds only what is new.
+    assert len(turns[0]) == 1 and "Transcript so far" in turns[0][0]["content"]
+    assert len(turns[1]) == 3 and turns[1][1] == {"role": "assistant", "content": "ada speaks"}
+    assert turns[1][2]["content"].startswith("Turn ") and "[bo] bo speaks" in turns[1][2]["content"]
+    assert "[ada]" not in turns[1][2]["content"] and "Transcript so far" not in turns[1][2]["content"]
+    assert "one continuing context" in a.calls[0][0]
+    # The account is written outside the thread, so it stays an independent reading.
+    assert all(len(c) == 1 for c in a.contexts + b.contexts if "The session has ended" in c[-1]["content"])
+    held = core.voice("ada").thread.turns
+    assert held == len(turns)
+    core.store.close()
+
+    core, a, b = make()                       # a new process over the same file
+    run(Commons(core, max_turns=2, ratify=False).session(Seed("open")))
+    first = [c for c in a.contexts if "The session has ended" not in c[-1]["content"]][0]
+    assert len(first) == 2 * held + 1 and "Session 2" in first[-1]["content"]
+
+
+def test_thread_drops_oldest_turns_with_a_note_and_failed_turns_do_not_join_it():
+    from farnsworth_commons.voices import FORGOT, Thread
+    store = Store()
+    thread = Thread(store, "ada", max_chars=400)
+    for i in range(12):
+        thread.append(f"said {i} " + "x" * 40, f"reply {i}")
+    msgs = thread.messages
+    assert msgs[0]["role"] == "user" and msgs[0]["content"].startswith(FORGOT)
+    assert sum(len(m["content"]) for m in msgs) <= 400 + len(FORGOT) and msgs[-1]["content"] == "reply 11"
+
+    replies = iter([Reply(stop="refusal"), "now I speak", "blind answer"])
+    v = ScriptedVoice("bo", "m", script=lambda s, p: next(replies), retries=0)
+    v.thread = Thread(store, "bo")
+    assert not run(v.speak("sys", "full prompt", delta="")).ok and v.thread.messages == []
+    assert run(v.speak("sys", "full prompt", delta="")).ok and len(v.thread.messages) == 2
+    untouched = run(v.speak("sys", "a blind question"))        # no delta: stays out of the thread
+    assert untouched.ok and len(v.thread.messages) == 2 and len(v.contexts[-1]) == 1

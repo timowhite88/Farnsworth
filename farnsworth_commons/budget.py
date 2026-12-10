@@ -23,8 +23,11 @@ class Budget:
 
     def record(self, voice: Voice, reply: Reply, session: str) -> None:
         if reply.in_tokens or reply.out_tokens:
+            # Cached input is counted at a tenth, as it is billed, so a voice
+            # holding a long thread is not charged its whole context every turn.
             self.store.spend(voice.name, reply.model or voice.model, session,
-                             reply.in_tokens, reply.out_tokens, voice.cost(reply))
+                             reply.in_tokens - int(0.9 * reply.cache_read),
+                             reply.out_tokens, voice.cost(reply))
 
     def today(self) -> dict:
         return self.store.spent_since(time.time() - DAY)

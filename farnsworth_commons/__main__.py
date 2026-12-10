@@ -26,7 +26,8 @@ def _core(args, config) -> Core:
     budget = Budget(store, daily_usd=limits.get("daily_usd", 5.0),
                     daily_tokens=limits.get("daily_tokens", 2_000_000),
                     session_tokens=limits.get("session_tokens", 150_000))
-    return Core(store=store, voices=voices, budget=budget)
+    on = getattr(args, "continuity", False) or config.get("room", {}).get("continuity", False)
+    return Core(store=store, voices=voices, budget=budget, continuity=bool(on))
 
 
 def _mind(core: Core, config: dict) -> Mind:
@@ -65,11 +66,16 @@ def main(argv=None) -> None:
     r.add_argument("--port", type=int, default=8377)
     r.add_argument("--continuous", action="store_true",
                    help="keep talking: only a few seconds of rest between sessions")
+    r.add_argument("--continuity", action="store_true",
+                   help="each voice keeps one unbroken context across turns, sessions and restarts")
     r.add_argument("--public-host", action="append", default=[],
                    help="host name the viewer may be served under behind a proxy (repeatable)")
     o = sub.add_parser("once", help="hold one session now and print it")
     o.add_argument("--seed", default=None, help="a note to start from (default: the room chooses)")
     o.add_argument("--turns", type=int, default=None)
+    o.add_argument("--continuity", action="store_true")
+    th = sub.add_parser("threads", help="show each voice's continuing context")
+    th.add_argument("--reset", default=None, metavar="VOICE", help="end one voice's thread ('all' for every voice)")
     c = sub.add_parser("council", help="hold a council on a question")
     c.add_argument("question")
     sub.add_parser("voices", help="show who would be in the room")
@@ -95,11 +101,20 @@ def main(argv=None) -> None:
         for voice in asyncio.run(build_voices(config)):
             print(f"{voice.name:28} {voice.provider:12} {voice.model}")
         return
-    if args.cmd in ("seed", "letters", "read", "status", "view", "export"):
+    if args.cmd in ("seed", "letters", "read", "status", "view", "export", "threads"):
         store = Store(args.db)
         if args.cmd == "export":
             from .distill import export
             print(json.dumps(export(store, args.out_dir, args.min_consensus)))
+        elif args.cmd == "threads":
+            if args.reset:
+                n = store.run("UPDATE threads SET ref='', messages='[]', turns=0, dropped=0, started=? "
+                              "WHERE ?='all' OR voice=?", (time.time(), args.reset, args.reset))
+                print(f"Reset {args.reset}. The next turn starts a new context.")
+            for t in store.all("SELECT * FROM threads ORDER BY voice"):
+                kept = "held by the claude command" if t["ref"] else f"{len(t['messages']):,} chars kept"
+                print(f"{t['voice']:28} {t['turns']:5} turns  since {time.ctime(t['started'])}  "
+                      f"{kept}" + (f"  ({t['dropped']} oldest turns dropped)" if t["dropped"] else ""))
         elif args.cmd == "seed":
             store.add_seed(args.text)
             print("Left for the room. The next session will be shown it.")

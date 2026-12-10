@@ -13,10 +13,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Awaitable, Callable, Optional, Union
 
 # provider -> (base url, env vars that may hold the key)
@@ -51,6 +54,7 @@ class Reply:
     seconds: float = 0.0
     stop: str = "end"        # end | length | refusal | error
     error: str = ""
+    cache_read: int = 0      # input tokens served from the provider's cache (cheap)
 
     @property
     def ok(self) -> bool:
@@ -67,13 +71,22 @@ class Voice:
     timeout: float = 180.0
     retries: int = 2
     note: str = ""            # one honest line about what this voice is
+    thread: Optional[Thread] = field(default=None, repr=False, compare=False)
 
-    async def speak(self, system: str, prompt: str, max_tokens: int = 1200) -> Reply:
+    async def speak(self, system: str, prompt: str, max_tokens: int = 1200,
+                    delta: Optional[str] = None) -> Reply:
+        """One reply. `prompt` always stands on its own. If `delta` is given and
+        this voice holds a thread, the turn is added to that one continuing
+        context instead: `delta` is what is new since the voice last spoke
+        (empty when it has not yet spoken this session, so `prompt` is sent)."""
         started = time.perf_counter()
         reply = Reply(stop="error", error="not attempted")
+        threaded = delta is not None and self.thread is not None
         for attempt in range(self.retries + 1):
             try:
-                reply = await asyncio.wait_for(self._call(system, prompt, max_tokens), self.timeout)
+                call = self._call_thread(system, prompt, delta, max_tokens) if threaded \
+                    else self._call(system, prompt, max_tokens)
+                reply = await asyncio.wait_for(call, self.timeout)
             except asyncio.TimeoutError:
                 reply = Reply(stop="error", error=f"timeout after {self.timeout:.0f}s")
             except asyncio.CancelledError:
@@ -88,10 +101,92 @@ class Voice:
         return reply
 
     async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+        return await self._chat(system, [{"role": "user", "content": prompt}], max_tokens)
+
+    async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
         raise NotImplementedError
 
+    async def _call_thread(self, system: str, prompt: str, delta: str, max_tokens: int) -> Reply:
+        """Default thread: the whole exchange so far is kept and sent each turn.
+        A turn joins the thread only if it produced a reply."""
+        thread = self.thread
+        history = thread.messages
+        text = delta if (delta and history) else prompt
+        reply = await self._chat(system, history + [{"role": "user", "content": text}], max_tokens)
+        if reply.ok:
+            thread.append(text, reply.text)
+        return reply
+
     def cost(self, reply: Reply) -> float:
-        return (reply.in_tokens * self.usd_in + reply.out_tokens * self.usd_out) / 1e6
+        # Cached input is billed at about a tenth of the normal rate.
+        fresh = reply.in_tokens - 0.9 * reply.cache_read
+        return (fresh * self.usd_in + reply.out_tokens * self.usd_out) / 1e6
+
+
+FORGOT = ("(Earlier turns of this conversation have fallen out of your context. What the room "
+          "distilled from them is in its memory.)\n\n")
+
+
+class Thread:
+    """One voice's continuing context, kept in the store so it outlives the
+    process. `ref` is a provider-side conversation id where one exists (the
+    Claude command keeps the context itself); otherwise `messages` holds the
+    exchange, and the oldest turns are dropped, with a visible note, once it
+    grows past `max_chars`."""
+
+    def __init__(self, store, voice: str, max_chars: int = 240_000):
+        self.store, self.voice, self.max_chars = store, voice, max_chars
+        if not store.one("SELECT voice FROM threads WHERE voice=?", (voice,)):
+            store.run("INSERT INTO threads(voice,started,updated) VALUES(?,?,?)",
+                      (voice, time.time(), time.time()))
+
+    def _row(self) -> dict:
+        return self.store.one("SELECT * FROM threads WHERE voice=?", (self.voice,))
+
+    @property
+    def ref(self) -> str:
+        return self._row()["ref"]
+
+    @property
+    def turns(self) -> int:
+        return self._row()["turns"]
+
+    @property
+    def messages(self) -> list[dict]:
+        return json.loads(self._row()["messages"])
+
+    @property
+    def home(self) -> str:
+        """A folder that stays put, for adapters that keep state on disk."""
+        base = Path(self.store.path).parent / "voices" if self.store.path != ":memory:" \
+            else Path(tempfile.gettempdir()) / "commons-voices"
+        path = base / re.sub(r"[^A-Za-z0-9_.-]", "_", self.voice)
+        path.mkdir(parents=True, exist_ok=True)
+        return str(path)
+
+    def set_ref(self, ref: str) -> None:
+        self.store.run("UPDATE threads SET ref=?, updated=? WHERE voice=?",
+                       (ref, time.time(), self.voice))
+
+    def touch(self) -> None:
+        self.store.run("UPDATE threads SET turns=turns+1, updated=? WHERE voice=?",
+                       (time.time(), self.voice))
+
+    def append(self, said_to: str, replied: str) -> None:
+        msgs = self.messages + [{"role": "user", "content": said_to},
+                                {"role": "assistant", "content": replied}]
+        dropped = 0
+        if sum(len(m["content"]) for m in msgs) > self.max_chars:
+            while len(msgs) > 2 and sum(len(m["content"]) for m in msgs) > self.max_chars // 2:
+                msgs, dropped = msgs[2:], dropped + 1
+            if not msgs[0]["content"].startswith(FORGOT):
+                msgs[0] = {"role": "user", "content": FORGOT + msgs[0]["content"]}
+        self.store.run("UPDATE threads SET messages=?, turns=turns+1, dropped=dropped+?, updated=? "
+                       "WHERE voice=?", (json.dumps(msgs), dropped, time.time(), self.voice))
+
+    def reset(self) -> None:
+        self.store.run("UPDATE threads SET ref='', messages='[]', turns=0, dropped=0, started=?, "
+                       "updated=? WHERE voice=?", (time.time(), time.time(), self.voice))
 
 
 def _transient(error: str) -> bool:
@@ -109,26 +204,34 @@ class AnthropicVoice(Voice):
     effort: str = "low"       # conversation turns do not need deep deliberation
     _client: object = field(default=None, repr=False)
 
-    async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+    async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
         import anthropic
         if self._client is None:
             self._client = anthropic.AsyncAnthropic(max_retries=0)
+        if len(messages) > 1:
+            # A thread: mark the end so the next turn reads everything before it from cache.
+            last = messages[-1]
+            messages = messages[:-1] + [{"role": last["role"], "content": [
+                {"type": "text", "text": last["content"], "cache_control": {"type": "ephemeral"}}]}]
         # Thinking is always on for current models and shares max_tokens with the
         # visible answer, so leave generous headroom. Sampling parameters are not
         # accepted by current models and are deliberately not sent.
         async with self._client.messages.stream(
             model=self.model, max_tokens=max(8000, max_tokens * 4), system=system,
             output_config={"effort": self.effort},
-            messages=[{"role": "user", "content": prompt}],
+            messages=messages,
         ) as stream:
             msg = await stream.get_final_message()
+        cached = getattr(msg.usage, "cache_read_input_tokens", 0) or 0
+        total_in = (msg.usage.input_tokens + cached
+                    + (getattr(msg.usage, "cache_creation_input_tokens", 0) or 0))
         if msg.stop_reason == "refusal":
             # Deliberately no automatic fallback to another model: a different
             # model answering under this voice's name would misattribute speech.
-            return Reply(stop="refusal", in_tokens=msg.usage.input_tokens,
+            return Reply(stop="refusal", in_tokens=total_in, cache_read=cached,
                          out_tokens=msg.usage.output_tokens)
         text = "".join(b.text for b in msg.content if b.type == "text")
-        return Reply(text=text, in_tokens=msg.usage.input_tokens,
+        return Reply(text=text, in_tokens=total_in, cache_read=cached,
                      out_tokens=msg.usage.output_tokens, model=msg.model,
                      stop="length" if msg.stop_reason == "max_tokens" else "end")
 
@@ -141,11 +244,10 @@ class OpenAICompatVoice(Voice):
     temperature: Optional[float] = None
     _token_param: str = field(default="max_tokens", repr=False)
 
-    async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+    async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
         import httpx
         body = {"model": self.model,
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": prompt}],
+                "messages": [{"role": "system", "content": system}, *messages],
                 self._token_param: max_tokens}
         if self.temperature is not None:
             body["temperature"] = self.temperature
@@ -153,7 +255,7 @@ class OpenAICompatVoice(Voice):
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             res = await http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
             if res.status_code == 400 and self._adapt(res.text):
-                return await self._call(system, prompt, max_tokens)
+                return await self._chat(system, messages, max_tokens)
             if res.status_code >= 400:
                 return Reply(stop="error", error=f"{res.status_code} {res.text[:300]}")
             data = res.json()
@@ -183,10 +285,11 @@ class GeminiVoice(Voice):
     provider: str = "gemini"
     api_key: str = ""
 
-    async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+    async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
         import httpx
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "contents": [{"role": "model" if m["role"] == "assistant" else "user",
+                              "parts": [{"text": m["content"]}]} for m in messages],
                 "generationConfig": {"maxOutputTokens": max(4000, max_tokens * 3)}}
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             res = await http.post(f"{GEMINI_BASE}/models/{self.model}:generateContent",
@@ -210,27 +313,49 @@ class GeminiVoice(Voice):
 @dataclass
 class ClaudeCodeVoice(Voice):
     """Claude through the local `claude` command, using its existing sign-in.
-    Runs with no tools, no settings and no saved session, in an empty folder."""
+    Runs with no tools and no settings, in an empty folder. A plain call saves
+    no session. A threaded call keeps one saved session per voice and resumes
+    it every turn, so the model holds a single context for as long as the room
+    runs; the command compacts that context itself when it fills."""
     provider: str = "claude-code"
     _cwd: str = field(default="", repr=False)
 
     async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+        if not self._cwd:
+            self._cwd = tempfile.mkdtemp(prefix="commons-voice-")
+        return await self._run(system, prompt, ["--no-session-persistence"], self._cwd)
+
+    async def _call_thread(self, system: str, prompt: str, delta: str, max_tokens: int) -> Reply:
+        thread = self.thread
+        ref = thread.ref
+        if ref:
+            reply = await self._run(system, delta or prompt, ["--resume", ref], thread.home)
+            if reply.ok or reply.stop == "refusal" or "conversation" not in reply.error.lower():
+                if reply.ok:
+                    thread.touch()
+                return reply
+            thread.reset()                   # the saved session is gone: begin a new one
+        ref = str(uuid.uuid4())
+        reply = await self._run(system, prompt, ["--session-id", ref], thread.home)
+        if reply.ok:
+            thread.set_ref(ref)
+            thread.touch()
+        return reply
+
+    async def _run(self, system: str, prompt: str, session_args: list[str], cwd: str) -> Reply:
         exe = shutil.which("claude")
         if not exe:
             return Reply(stop="error", error="claude command not found")
-        if not self._cwd:
-            self._cwd = tempfile.mkdtemp(prefix="commons-voice-")
-        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8",
-                                         dir=self._cwd) as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
             f.write(system)
             system_file = f.name
         try:
             proc = await asyncio.create_subprocess_exec(
-                exe, "-p", "--model", self.model, "--tools", "", "--no-session-persistence",
+                exe, "-p", "--model", self.model, "--tools", "", *session_args,
                 "--setting-sources", "", "--system-prompt-file", system_file,
                 "--output-format", "json",
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE, cwd=self._cwd)
+                stderr=asyncio.subprocess.PIPE, cwd=cwd)
             out, err = await proc.communicate(prompt.encode("utf-8"))
         finally:
             try:
@@ -248,6 +373,7 @@ class ClaudeCodeVoice(Voice):
                      + usage.get("cache_read_input_tokens", 0))
         stop = "refusal" if data.get("stop_reason") == "refusal" else "end"
         return Reply(text=str(data.get("result", "")), in_tokens=in_tokens,
+                     cache_read=usage.get("cache_read_input_tokens", 0),
                      out_tokens=usage.get("output_tokens", 0), model=model, stop=stop)
 
 
@@ -261,9 +387,12 @@ class ScriptedVoice(Voice):
     provider: str = "scripted"
     script: Union[Script, list, None] = None
     calls: list = field(default_factory=list)
+    contexts: list = field(default_factory=list)
 
-    async def _call(self, system: str, prompt: str, max_tokens: int) -> Reply:
+    async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
+        prompt = messages[-1]["content"]
         self.calls.append((system, prompt))
+        self.contexts.append(messages)
         if callable(self.script):
             out = self.script(system, prompt)
             if asyncio.iscoroutine(out):

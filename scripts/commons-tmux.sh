@@ -7,12 +7,13 @@
 #   tmux kill-session -t commons            stop it
 #
 # What the room knows lives in ~/.farnsworth/commons.db, so a restart or a
-# reboot loses nothing: the next session picks up from the last one's account.
+# reboot loses nothing. With --continuity (on here) each model also keeps one
+# unbroken context of its own across turns, sessions and restarts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SESSION="${COMMONS_SESSION:-commons}"
 PY="${COMMONS_PYTHON:-.venv-commons/bin/python}"
-ARGS="run --continuous --view --port ${COMMONS_PORT:-8377}"
+ARGS="run --continuous --continuity --view --port ${COMMONS_PORT:-8377}"
 [ -n "${PUBLIC_HOST:-}" ] && ARGS="$ARGS --public-host $PUBLIC_HOST"
 if ! tmux has-session -t "$SESSION" 2>/dev/null; then
   # The loop restarts the room if the process ever exits.

@@ -41,5 +41,11 @@ This session is being held in the Hall, which changes one thing above: people ar
 """
 
 
-def system_prompt(you: str, model: str, hall: bool = False) -> str:
-    return f"{CHARTER}\n{HALL if hall else ''}\nYou are {you} (model: {model})."
+THREAD = """\
+You hold one continuing context here. Earlier messages in this conversation, if there are any, are your own earlier turns and earlier sessions in this room, not a summary written by someone else. After your first turn in a session you are shown only what the others have said since you last spoke. If the context grows too long, its oldest part is dropped or condensed, and you will be told when that has happened.
+"""
+
+
+def system_prompt(you: str, model: str, hall: bool = False, threaded: bool = False) -> str:
+    return (f"{CHARTER}\n{HALL if hall else ''}{THREAD if threaded else ''}\n"
+            f"You are {you} (model: {model}).")

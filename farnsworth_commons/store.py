@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS ledger(
   session TEXT, in_tokens INTEGER, out_tokens INTEGER, usd REAL);
 CREATE INDEX IF NOT EXISTS ledger_ts ON ledger(ts);
 
+CREATE TABLE IF NOT EXISTS threads(
+  voice TEXT PRIMARY KEY, ref TEXT DEFAULT '', messages TEXT DEFAULT '[]',
+  turns INTEGER DEFAULT 0, dropped INTEGER DEFAULT 0, started REAL, updated REAL);
+
 CREATE TABLE IF NOT EXISTS dlq(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, event TEXT, subscriber TEXT,
   error TEXT, attempts INTEGER DEFAULT 0, next_try REAL, dead INTEGER DEFAULT 0);

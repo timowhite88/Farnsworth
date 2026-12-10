@@ -102,6 +102,7 @@ class Commons:
         transcript: list[tuple[str, str]] = []       # (speaker, text); "room" for notes
         watch = RoomWatch()
         last_turn = {v.name: -1 for v in present}
+        seen: dict[str, int] = {}       # threaded voices: how much of the transcript each holds
         quiet_until = {v.name: 0 for v in present}
         wants_rest: set[str] = set()
         passes_in_a_row = 0
@@ -138,8 +139,15 @@ class Commons:
             addressed = ""
             turn_no += 1
             prompt = self._prompt(voice, present, number, turn_no, seed, briefs[voice.name], transcript)
-            reply = await core.ask(voice, prompt, sid, self.turn_tokens, hall=hall)
+            delta = None
+            if voice.thread is not None:
+                delta = self._delta(voice, turn_no, transcript[seen[voice.name]:]) \
+                    if voice.name in seen else ""
+            mark = len(transcript)
+            reply = await core.ask(voice, prompt, sid, self.turn_tokens, hall=hall, delta=delta)
             last_turn[voice.name] = turn_no
+            if reply.ok:
+                seen[voice.name] = mark
 
             if not reply.ok:
                 # An unreachable or refusing model simply misses its turn.
@@ -290,6 +298,14 @@ class Commons:
             lines.append("(nobody has spoken yet)")
         lines += ["", f"The floor is yours, {voice.name}, if you want it."]
         return "\n".join(lines)
+
+    def _delta(self, voice, turn_no, new) -> str:
+        """For a voice that holds its own context: only what it has not yet seen."""
+        lines = [f"[{s}] {t}" if s != "room" else f"(room note: {t})"
+                 for s, t in new if s != voice.name]
+        return "\n".join([f"Turn {turn_no} of {self.max_turns}. Since you last spoke:",
+                          *(lines or ["(nothing new has been said)"]), "",
+                          f"The floor is yours, {voice.name}, if you want it."])
 
     # -- side effects of a turn ---------------------------------------------
     def _record_moves(self, voice: Voice, turn: Turn, sid: str, report: SessionReport,

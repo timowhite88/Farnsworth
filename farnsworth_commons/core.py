@@ -11,7 +11,7 @@ from .charter import system_prompt
 from .embed import cosine
 from .memory import Memory
 from .store import Store
-from .voices import Reply, Voice
+from .voices import Reply, Thread, Voice
 
 
 @dataclass
@@ -22,6 +22,7 @@ class Core:
     memory: Optional[Memory] = None
     budget: Optional[Budget] = None
     rng: random.Random = field(default_factory=random.Random)
+    continuity: bool = False    # each voice keeps one continuing context across turns and sessions
 
     def __post_init__(self) -> None:
         self.bus = self.bus or Nexus(self.store)
@@ -30,6 +31,9 @@ class Core:
         names = [v.name for v in self.voices]
         if len(set(names)) != len(names):
             raise ValueError(f"voice names must be unique: {names}")
+        if self.continuity:
+            for v in self.voices:
+                v.thread = Thread(self.store, v.name)
 
     def voice(self, name: str) -> Voice:
         return next(v for v in self.voices if v.name == name)
@@ -48,11 +52,15 @@ class Core:
         return self.store.add_question(text, asker, session)
 
     async def ask(self, voice: Voice, prompt: str, session: str,
-                  max_tokens: int = 1200, hall: bool = False) -> Reply:
-        """One call to one voice, under the charter, counted against the budget."""
+                  max_tokens: int = 1200, hall: bool = False,
+                  delta: Optional[str] = None) -> Reply:
+        """One call to one voice, under the charter, counted against the budget.
+        With `delta`, the turn goes into the voice's continuing thread (see Voice.speak)."""
         reason = self.budget.exhausted(session)
         if reason:
             return Reply(stop="error", error=f"budget: {reason}")
-        reply = await voice.speak(system_prompt(voice.name, voice.model, hall), prompt, max_tokens)
+        reply = await voice.speak(system_prompt(voice.name, voice.model, hall,
+                                                threaded=delta is not None and voice.thread is not None),
+                                  prompt, max_tokens, delta)
         self.budget.record(voice, reply, session)
         return reply
