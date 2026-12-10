@@ -12,6 +12,7 @@ from .council import Council, CouncilResult, borda
 from .memory import Memory
 from .mind import Mind
 from .store import Store
+from .workshop import Workshop
 from .voices import (AnthropicVoice, ClaudeCodeVoice, GeminiVoice, OpenAICompatVoice, Reply,
                      ScriptedVoice, Voice)
 
@@ -19,4 +20,4 @@ __version__ = "0.1.0"
 __all__ = ["Budget", "Event", "Nexus", "Commons", "Seed", "SessionReport", "Core", "Council",
            "CouncilResult", "borda", "Memory", "Mind", "Store", "AnthropicVoice",
            "ClaudeCodeVoice", "GeminiVoice", "OpenAICompatVoice", "Reply", "ScriptedVoice",
-           "Voice"]
+           "Voice", "Workshop"]

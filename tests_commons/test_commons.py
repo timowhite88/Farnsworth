@@ -467,3 +467,101 @@ def test_thread_drops_oldest_turns_with_a_note_and_failed_turns_do_not_join_it()
     assert run(v.speak("sys", "full prompt", delta="")).ok and len(v.thread.messages) == 2
     untouched = run(v.speak("sys", "a blind question"))        # no delta: stays out of the thread
     assert untouched.ok and len(v.thread.messages) == 2 and len(v.contexts[-1]) == 1
+
+
+# -- providers ------------------------------------------------------------------
+def test_model_choice_prefers_flagships_then_newest_full_size():
+    from farnsworth_commons.roster import choose
+    served = ["gpt-6-luna", "gpt-6.2-astra-2026-11-17", "gpt-5.6-sol", "gpt-6.2-sol"]
+    assert choose("openai", served) == "gpt-6.2-astra-2026-11-17"
+    assert choose("gemini", ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon"]) == "gemini-4-neon"
+    # Nothing known is served: newest that is not a small tier.
+    created = {"lab-9-mini": 30, "lab-9": 20, "lab-8": 10}
+    assert choose("newlab", list(created), created) == "lab-9"
+    assert choose("newlab", ["lab-9-mini"], {"lab-9-mini": 1}) == "lab-9-mini"
+
+
+def test_reasoning_voice_gets_room_and_cached_input_is_cheap():
+    from farnsworth_commons import OpenAICompatVoice
+    v = OpenAICompatVoice("astra", "gpt-6.2-astra", usd_in=10.0, usd_out=0.0)
+    full = v.cost(Reply(text="x", in_tokens=1_000_000))
+    mostly_cached = v.cost(Reply(text="x", in_tokens=1_000_000, cache_read=1_000_000))
+    assert full == pytest.approx(10.0) and mostly_cached == pytest.approx(1.0)
+    v.effort = "low"
+    assert v._adapt('{"error": "Unsupported parameter: reasoning_effort"}') and v.effort == ""
+
+
+# -- the workshop -----------------------------------------------------------------
+def workshop_fixture(tmp_path, edit, approvals, test_cmd=None):
+    import shutil, sys
+    from farnsworth_commons import Workshop
+    from farnsworth_commons.workshop import PACKAGE
+    shutil.copytree(PACKAGE, tmp_path / PACKAGE.name, ignore=shutil.ignore_patterns("__pycache__"))
+
+    def author(system, prompt):
+        if "Which files do you need" in prompt:
+            return '{"files": ["guards.py"], "decline": ""}'
+        import json
+        return json.dumps({"edits": [edit], "why": "clearer", "decline": ""})
+
+    voices = [ScriptedVoice("ada", "m", script=author)] + [
+        ScriptedVoice(f"r{i}", "m", script=lambda s, p, ok=ok: '{"approve": %s, "reason": "read it"}'
+                      % ("true" if ok else "false")) for i, ok in enumerate(approvals)]
+    core = core_with(*voices)
+    shop = Workshop(core, root=tmp_path,
+                    test_cmd=test_cmd or [sys.executable, "-c", "import farnsworth_commons.guards"])
+    pid = shop.propose("Make the circling note clearer", "ada", "commons-x")
+    return core, shop, pid, tmp_path / PACKAGE.name / "guards.py"
+
+
+def test_workshop_change_passes_the_gates_then_waits_for_a_person(tmp_path):
+    edit = {"file": "guards.py", "find": "from typing import Optional", "replace": "from typing import Optional  # reviewed"}
+    core, shop, pid, target = workshop_fixture(tmp_path, edit, [True, True, False])
+    before = target.read_text(encoding="utf-8")
+    assert "from typing import Optional\n" in before
+    outcome = run(shop.consider(shop.next_open()))
+    assert outcome.status == "awaiting" and "+from typing import Optional  # reviewed" in outcome.diff
+    assert target.read_text(encoding="utf-8") == before          # nothing applied yet
+    assert shop.next_open() is None
+    merged = shop.merge(pid)
+    assert merged.status == "merged" and "# reviewed" in target.read_text(encoding="utf-8")
+    assert any("merged" in m["text"] for m in core.memory.recent(5, kinds=["finding"]))
+    assert core.store.unread_letters("ada")
+
+
+def test_workshop_refuses_unsafe_unapproved_and_failing_changes(tmp_path):
+    from farnsworth_commons.workshop import screen
+    bad = {"file": "guards.py", "find": "from typing import Optional", "replace": "from typing import Optional\nimport socket"}
+    core, shop, pid, target = workshop_fixture(tmp_path / "a", bad, [True, True])
+    out = run(shop.consider(shop.next_open()))
+    assert out.status == "declined" and "imports" in out.reason
+
+    assert "protected" in screen({"budget.py": "x = 1"}, {"budget.py": "x = 2"})
+    assert "may not add" in screen({"guards.py": "x = 1"}, {"guards.py": "x = eval('1')"})
+    assert "parse" in screen({"guards.py": "x = 1"}, {"guards.py": "x = ("})
+
+    fine = {"file": "guards.py", "find": "from typing import Optional", "replace": "from typing import Optional  # ok"}
+    core, shop, pid, target = workshop_fixture(tmp_path / "b", fine, [True, False, False])
+    assert run(shop.consider(shop.next_open())).status == "rejected"
+
+    import sys
+    core, shop, pid, target = workshop_fixture(tmp_path / "c", fine, [True, True],
+                                               test_cmd=[sys.executable, "-c", "raise SystemExit(1)"])
+    out = run(shop.consider(shop.next_open()))
+    assert out.status == "failed" and "# ok" not in target.read_text(encoding="utf-8")
+
+
+def test_improve_move_queues_a_proposal_and_the_mind_works_on_it(tmp_path):
+    from farnsworth_commons import Workshop
+    turn = parse_turn("The echo guard fires too early.\n>> improve: raise the echo threshold a little")
+    assert turn.improvements == ["raise the echo threshold a little"] and "echo guard" in turn.speech
+    a = ScriptedVoice("ada", "m", script=lambda s, p: account(s, p) or
+                      ('{"files": [], "decline": "not worth a change"}' if "Which files" in p
+                       else "A thought.\n>> improve: tighten the guard"))
+    b = ScriptedVoice("bo", "m", script=lambda s, p: account(s, p) or ">> pass")
+    core = core_with(a, b)
+    run(Commons(core, max_turns=2, ratify=False).session(Seed("open")))
+    assert core.store.one("SELECT * FROM proposals")["proposer"] == "ada"
+    mind = Mind(core, workshop=Workshop(core, root=tmp_path), rest_seconds=(0, 0))
+    record = run(mind.cycle())
+    assert record["did"] == "workshop" and record["status"] == "declined"

@@ -2,7 +2,8 @@
 The Mind: the loop that keeps the Commons alive with nobody attending.
 
 Each cycle it does one thing: hold a council that a participant asked for,
-hold a session in the room, or sleep (tidy memory and write down where the
+work on a change a participant proposed to the room's own code, hold a
+session in the room, or sleep (tidy memory and write down where the
 room's thinking stands). Then it rests. When the spending limit is reached it
 waits for the window to free up instead of stopping.
 """
@@ -16,6 +17,7 @@ from typing import Optional
 from .commons import Commons
 from .core import Core
 from .council import Council
+from .workshop import Workshop
 
 
 @dataclass
@@ -23,6 +25,8 @@ class Mind:
     core: Core
     commons: Optional[Commons] = None
     council: Optional[Council] = None
+    workshop: Optional[Workshop] = None    # None: proposals are kept but not worked on
+    proposals_per_day: int = 2
     rest_seconds: tuple[float, float] = (600.0, 1800.0)
     sleep_every: int = 6               # sessions between sleeps
     councils_per_day: int = 4
@@ -51,6 +55,15 @@ class Mind:
                            (result.id, request["id"]))
             return {"did": "council", "id": result.id, "winner": result.winner,
                     "consensus": result.consensus, "failed": result.failed}
+
+        if self.workshop:
+            proposal = self.workshop.next_open()
+            worked_today = core.store.one("SELECT COUNT(*) n FROM proposals WHERE decided>=?",
+                                          (time.time() - 86400,))["n"]
+            if proposal and worked_today < self.proposals_per_day:
+                outcome = await self.workshop.consider(proposal)
+                return {"did": "workshop", "proposal": outcome.id, "status": outcome.status,
+                        "why": outcome.reason}
 
         if self._since_sleep >= self.sleep_every:
             return await self.sleep()

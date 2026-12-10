@@ -318,6 +318,9 @@ class Commons:
             store.run("INSERT INTO council_requests(ts,question,asker,session) VALUES(?,?,?,?)",
                       (time.time(), q[:800], voice.name, sid))
             report.council_requests.append(q)
+        for text in turn.improvements:
+            store.run("INSERT INTO proposals(ts,text,proposer,session,status) VALUES(?,?,?,?,'open')",
+                      (time.time(), " ".join(text.split())[:1500], voice.name, sid))
         for n in turn.notes:
             store.add_journal(voice.name, sid, n[:1200])
         for to, text in turn.letters:

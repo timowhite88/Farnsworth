@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 _MOVE = re.compile(r"^\s*>>\s*(.+?)\s*$")
 _LETTER = re.compile(r"^letter\s+to\s+([^:]{1,60}):\s*(.+)$", re.I | re.S)
-_KEYED = re.compile(r"^(to|question|council|note)\s*:\s*(.+)$", re.I | re.S)
+_KEYED = re.compile(r"^(to|question|council|note|improve)\s*:\s*(.+)$", re.I | re.S)
 
 
 @dataclass
@@ -21,6 +21,7 @@ class Turn:
     questions: list[str] = field(default_factory=list)
     councils: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    improvements: list[str] = field(default_factory=list)
     letters: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -50,6 +51,8 @@ def parse_turn(text: str) -> Turn:
                 turn.questions.append(val)
             elif key == "council":
                 turn.councils.append(val)
+            elif key == "improve":
+                turn.improvements.append(val)
             else:
                 turn.notes.append(val)
         else:

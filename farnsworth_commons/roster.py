@@ -34,7 +34,42 @@ AUTO = {   # providers discovered automatically, with a pattern a chat model mus
     "xai": r"^grok",
     "deepseek": r"^deepseek",
     "moonshot": r"^(kimi|moonshot)",
+    "mistral": r"^mistral",
+    "qwen": r"^qwen",
+    "zai": r"^glm",
+    "minimax": r"^minimax",
 }
+# Each lab's flagship as of December 2026, most wanted first. These are only
+# preferences: a provider is always asked what it serves, a name is used only
+# if it is on that list, and when none is, the newest full-size model is chosen.
+# So a stale entry here costs nothing and a new release is picked up unprompted.
+PREFER = {
+    "openai": ["gpt-6.2-astra", "gpt-6-astra", "gpt-6.2-sol", "gpt-5.6-sol"],
+    "xai": ["grok-4.7", "grok-latest", "grok-4.5"],
+    "gemini": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen"],
+    "deepseek": ["deepseek-v4-pro", "deepseek-reasoner"],
+    "moonshot": ["kimi-k3.1-pro", "kimi-k3"],
+    "mistral": ["mistral-large-latest", "mistral-large-4"],
+    "qwen": ["qwen3.8-max", "qwen-max-latest", "qwen-max"],
+}
+SMALL = re.compile(r"mini|nano|lite|luna|flash|small|fast|tiny|turbo|haiku|-8b|instant", re.I)
+# Providers whose current models think before answering: give the output limit
+# room for that, and ask for light effort, since a turn of talk is not a proof.
+REASONING = {"openai": "low", "xai": "", "deepseek": "", "moonshot": "", "qwen": "", "zai": "",
+             "minimax": "", "mistral": ""}
+
+
+def choose(provider: str, ids: list[str], created: Optional[dict] = None) -> str:
+    """Pick one model from what a provider serves: a preferred flagship if it
+    is there, else the newest that is not a small tier, else the newest."""
+    for want in PREFER.get(provider, []):
+        for i in ids:
+            if i == want or re.fullmatch(re.escape(want) + r"[-@]\d{4}-?\d{2}-?\d{2}", i):
+                return i
+    created = created or {}
+    ranked = sorted(ids, key=lambda i: (created.get(i, 0), i), reverse=True)
+    full = [i for i in ranked if not SMALL.search(i)]
+    return (full or ranked or [""])[0]
 
 
 def short(model: str) -> str:
@@ -43,7 +78,7 @@ def short(model: str) -> str:
     return re.sub(r"[-@]\d{8}$", "", name)
 
 
-async def newest_model(base_url: str, api_key: str, must_match: str) -> str:
+async def newest_model(base_url: str, api_key: str, must_match: str, provider: str = "") -> str:
     import httpx
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
@@ -56,8 +91,8 @@ async def newest_model(base_url: str, api_key: str, must_match: str) -> str:
         return ""
     chat = [m for m in models if re.search(must_match, m.get("id", ""), re.I)
             and not NOT_CHAT.search(m.get("id", ""))]
-    chat.sort(key=lambda m: (m.get("created") or 0, m.get("id", "")), reverse=True)
-    return chat[0]["id"] if chat else ""
+    return choose(provider, [m["id"] for m in chat],
+                  {m["id"]: m.get("created") or 0 for m in chat})
 
 
 async def newest_gemini(api_key: str) -> str:
@@ -71,7 +106,11 @@ async def newest_gemini(api_key: str) -> str:
         return ""
     names = [m["name"].split("/")[-1] for m in models
              if "generateContent" in (m.get("supportedGenerationMethods") or [])
-             and "pro" in m["name"] and not NOT_CHAT.search(m["name"])]
+             and "gemini" in m["name"] and not NOT_CHAT.search(m["name"])]
+    wanted = choose("gemini", names) if any(n in names for n in PREFER["gemini"]) else ""
+    if wanted:
+        return wanted
+    names = [n for n in names if not SMALL.search(n)] or names
 
     def version(n: str) -> tuple:
         m = re.search(r"gemini-(\d+)(?:\.(\d+))?", n)
@@ -103,10 +142,11 @@ async def discover() -> list[Voice]:
         if not key:
             continue
         model = os.environ.get(f"COMMONS_{provider.upper()}_MODEL") or \
-            await newest_model(base, key, pattern)
+            await newest_model(base, key, pattern, provider)
         if model:
             voices.append(OpenAICompatVoice(name=short(model), model=model, provider=provider,
-                                            base_url=base, api_key=key))
+                                            base_url=base, api_key=key, headroom=4,
+                                            effort=REASONING.get(provider, "")))
     gemini_key = env_key(GEMINI_KEYS)
     if gemini_key:
         model = os.environ.get("COMMONS_GEMINI_MODEL") or await newest_gemini(gemini_key)
@@ -144,6 +184,9 @@ def from_config(entries: list[dict]) -> list[Voice]:
             e.setdefault("base_url", base)
             key_env = e.pop("key_env", None)
             e.setdefault("api_key", os.environ.get(key_env, "") if key_env else env_key(key_names))
+            if provider in REASONING:
+                e.setdefault("headroom", 4)
+                e.setdefault("effort", REASONING[provider])
             if not e["base_url"]:
                 raise ValueError(f"voice {e['name']}: unknown provider '{provider}' needs base_url")
             voices.append(OpenAICompatVoice(provider=provider, **e))

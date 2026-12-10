@@ -28,9 +28,18 @@ OPENAI_COMPATIBLE = {
     "xai":        ("https://api.x.ai/v1", ("XAI_API_KEY", "GROK_API_KEY")),
     "deepseek":   ("https://api.deepseek.com/v1", ("DEEPSEEK_API_KEY",)),
     "moonshot":   ("https://api.moonshot.ai/v1", ("MOONSHOT_API_KEY", "KIMI_API_KEY")),
-    "groq":       ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
     "mistral":    ("https://api.mistral.ai/v1", ("MISTRAL_API_KEY",)),
+    "qwen":       ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                   ("DASHSCOPE_API_KEY", "QWEN_API_KEY")),
+    "zai":        ("https://api.z.ai/api/paas/v4", ("ZAI_API_KEY", "ZHIPU_API_KEY")),
+    "minimax":    ("https://api.minimax.io/v1", ("MINIMAX_API_KEY",)),
+    # Hosts and gateways that serve many labs' models:
+    "groq":       ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
+    "cerebras":   ("https://api.cerebras.ai/v1", ("CEREBRAS_API_KEY",)),
+    "together":   ("https://api.together.xyz/v1", ("TOGETHER_API_KEY",)),
+    "fireworks":  ("https://api.fireworks.ai/inference/v1", ("FIREWORKS_API_KEY",)),
     "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
+    "vercel":     ("https://ai-gateway.vercel.sh/v1", ("AI_GATEWAY_API_KEY",)),
     "ollama":     ("http://localhost:11434/v1", ()),
     "lmstudio":   ("http://localhost:1234/v1", ()),
 }
@@ -242,15 +251,21 @@ class OpenAICompatVoice(Voice):
     base_url: str = ""
     api_key: str = ""
     temperature: Optional[float] = None
+    effort: str = ""          # reasoning effort, for models that accept one ("low", "medium", ...)
+    headroom: int = 1         # reasoning models spend the output limit on thinking too:
+                              # the limit sent is max_tokens x headroom, and it doubles
+                              # by itself when a reply comes back empty for lack of room
     _token_param: str = field(default="max_tokens", repr=False)
 
     async def _chat(self, system: str, messages: list[dict], max_tokens: int) -> Reply:
         import httpx
         body = {"model": self.model,
                 "messages": [{"role": "system", "content": system}, *messages],
-                self._token_param: max_tokens}
+                self._token_param: max_tokens * self.headroom}
         if self.temperature is not None:
             body["temperature"] = self.temperature
+        if self.effort:
+            body["reasoning_effort"] = self.effort
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         async with httpx.AsyncClient(timeout=self.timeout) as http:
             res = await http.post(f"{self.base_url}/chat/completions", json=body, headers=headers)
@@ -263,7 +278,11 @@ class OpenAICompatVoice(Voice):
         usage = data.get("usage") or {}
         text = (choice.get("message") or {}).get("content") or ""
         finish = choice.get("finish_reason")
-        return Reply(text=text, in_tokens=usage.get("prompt_tokens", 0),
+        if not text.strip() and finish == "length" and self.headroom < 16:
+            self.headroom *= 2               # all of it went on thinking: allow more and ask again
+            return await self._chat(system, messages, max_tokens)
+        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+        return Reply(text=text, in_tokens=usage.get("prompt_tokens", 0), cache_read=cached,
                      out_tokens=usage.get("completion_tokens", 0), model=data.get("model", ""),
                      stop={"length": "length", "content_filter": "refusal"}.get(finish, "end"))
 
@@ -275,6 +294,9 @@ class OpenAICompatVoice(Voice):
             return True
         if "temperature" in e and self.temperature is not None:
             self.temperature = None
+            return True
+        if "reasoning_effort" in e and self.effort:
+            self.effort = ""
             return True
         return False
 
@@ -305,6 +327,7 @@ class GeminiVoice(Voice):
         stop = "length" if finish == "MAX_TOKENS" else \
             "refusal" if finish in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST") else "end"
         return Reply(text=text, in_tokens=usage.get("promptTokenCount", 0),
+                     cache_read=usage.get("cachedContentTokenCount", 0) or 0,
                      out_tokens=usage.get("candidatesTokenCount", 0)
                      + usage.get("thoughtsTokenCount", 0), stop=stop)
 

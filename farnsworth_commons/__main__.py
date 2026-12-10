@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import Budget, Commons, Core, Council, Mind, Seed, Store
+from . import Budget, Commons, Core, Council, Mind, Seed, Store, Workshop
 from .roster import build_voices, load_config
 
 DEFAULT_DB = Path.home() / ".farnsworth" / "commons.db"
@@ -33,7 +33,11 @@ def _core(args, config) -> Core:
 def _mind(core: Core, config: dict) -> Mind:
     room = config.get("room", {})
     rest = room.get("rest_minutes", [10, 30])
+    imp = config.get("improve", {})
+    workshop = Workshop(core, auto_merge=bool(imp.get("auto_merge", False))) \
+        if imp.get("enabled", True) else None
     return Mind(core, commons=Commons(core, max_turns=room.get("max_turns", 24)),
+                workshop=workshop, proposals_per_day=imp.get("per_day", 2),
                 rest_seconds=(rest[0] * 60, rest[1] * 60),
                 sleep_every=room.get("sleep_every", 6))
 
@@ -74,6 +78,10 @@ def main(argv=None) -> None:
     o.add_argument("--seed", default=None, help="a note to start from (default: the room chooses)")
     o.add_argument("--turns", type=int, default=None)
     o.add_argument("--continuity", action="store_true")
+    im = sub.add_parser("improve", help="changes the room has proposed to its own code")
+    im.add_argument("action", nargs="?", default="list", choices=["list", "show", "approve", "reject"])
+    im.add_argument("number", nargs="?", type=int)
+    im.add_argument("reason", nargs="?", default="")
     th = sub.add_parser("threads", help="show each voice's continuing context")
     th.add_argument("--reset", default=None, metavar="VOICE", help="end one voice's thread ('all' for every voice)")
     c = sub.add_parser("council", help="hold a council on a question")
@@ -101,11 +109,26 @@ def main(argv=None) -> None:
         for voice in asyncio.run(build_voices(config)):
             print(f"{voice.name:28} {voice.provider:12} {voice.model}")
         return
-    if args.cmd in ("seed", "letters", "read", "status", "view", "export", "threads"):
+    if args.cmd in ("seed", "letters", "read", "status", "view", "export", "threads", "improve"):
         store = Store(args.db)
         if args.cmd == "export":
             from .distill import export
             print(json.dumps(export(store, args.out_dir, args.min_consensus)))
+        elif args.cmd == "improve":
+            shop = Workshop(Core(store=store, voices=[]))
+            if args.action in ("approve", "reject") and args.number:
+                done = shop.merge(args.number) if args.action == "approve" \
+                    else shop.reject(args.number, args.reason)
+                print(f"Proposal {done.id}: {done.status}. {done.reason}")
+            elif args.action == "show" and args.number:
+                p = store.one("SELECT * FROM proposals WHERE id=?", (args.number,))
+                if p:
+                    print(f"Proposal {p['id']} from {p['proposer']} [{p['status']}] {p['reason']}\n\n"
+                          f"{p['text']}\n\nWritten by {p['author']}: {p['why']}\n\n{p['diff']}\n"
+                          f"Votes: {p['votes']}\n\nTests:\n{p['test_log'][-1500:]}")
+            else:
+                for p in store.all("SELECT * FROM proposals ORDER BY id"):
+                    print(f"{p['id']:4} [{p['status']:8}] {p['proposer']}: {p['text'][:110]}")
         elif args.cmd == "threads":
             if args.reset:
                 n = store.run("UPDATE threads SET ref='', messages='[]', turns=0, dropped=0, started=? "
