@@ -62,3 +62,7 @@ scratchpad/
 # Trading wallets - NEVER commit (contains private keys)
 farnsworth/trading/.wallets/
 farnsworth/trading/.trader_state.json
+
+# Commons
+.venv-commons/
+commons.toml

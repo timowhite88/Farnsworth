@@ -1,0 +1,155 @@
+"""Command line for the Commons.  python -m farnsworth_commons --help"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import Budget, Commons, Core, Council, Mind, Seed, Store
+from .roster import build_voices, load_config
+
+DEFAULT_DB = Path.home() / ".farnsworth" / "commons.db"
+
+
+def _core(args, config) -> Core:
+    store = Store(args.db)
+    voices = asyncio.run(build_voices(config))
+    if len(voices) < 2:
+        sys.exit("The Commons needs at least two voices. Set provider API keys "
+                 "(ANTHROPIC_API_KEY, OPENAI_API_KEY, XAI_API_KEY, GEMINI_API_KEY, ...), "
+                 "run a local Ollama, or list voices in commons.toml.")
+    limits = config.get("limits", {})
+    budget = Budget(store, daily_usd=limits.get("daily_usd", 5.0),
+                    daily_tokens=limits.get("daily_tokens", 2_000_000),
+                    session_tokens=limits.get("session_tokens", 150_000))
+    return Core(store=store, voices=voices, budget=budget)
+
+
+def _mind(core: Core, config: dict) -> Mind:
+    room = config.get("room", {})
+    rest = room.get("rest_minutes", [10, 30])
+    return Mind(core, commons=Commons(core, max_turns=room.get("max_turns", 24)),
+                rest_seconds=(rest[0] * 60, rest[1] * 60),
+                sleep_every=room.get("sleep_every", 6))
+
+
+def _print_session(store: Store, sid: str) -> None:
+    s = store.one("SELECT * FROM sessions WHERE id=?", (sid,))
+    if not s:
+        return print("no such session")
+    print(f"\n=== {s['kind']} {sid} · seed: {s['seed_kind']} · ended: {s['end_reason']} ===")
+    if s["seed"]:
+        print(f"seed: {s['seed']}\n")
+    for u in store.utterances(sid):
+        if u["kind"] == "speech":
+            to = f" -> {u['to_voice']}" if u["to_voice"] else ""
+            print(f"[{u['voice']}{to}]\n{u['text']}\n")
+        elif u["kind"] in ("pass", "rest", "leave", "silent"):
+            print(f"  ({u['voice']}: {u['kind']} {u['text']})\n")
+        else:
+            print(f"[{u['voice']} · {u['kind']}]\n{u['text']}\n")
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="farnsworth_commons", description=__doc__)
+    p.add_argument("--db", default=str(DEFAULT_DB), help="path to the Commons database")
+    p.add_argument("--config", default=None, help="path to commons.toml")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="keep the Commons running")
+    r.add_argument("--cycles", type=int, default=None, help="stop after this many activities")
+    r.add_argument("--view", action="store_true", help="also serve the viewer")
+    r.add_argument("--port", type=int, default=8377)
+    o = sub.add_parser("once", help="hold one session now and print it")
+    o.add_argument("--seed", default=None, help="a note to start from (default: the room chooses)")
+    o.add_argument("--turns", type=int, default=None)
+    c = sub.add_parser("council", help="hold a council on a question")
+    c.add_argument("question")
+    sub.add_parser("voices", help="show who would be in the room")
+    sub.add_parser("status", help="show spending, memory and open questions")
+    rd = sub.add_parser("read", help="print a session (default: the latest)")
+    rd.add_argument("session", nargs="?")
+    sd = sub.add_parser("seed", help="leave a note for the room")
+    sd.add_argument("text")
+    sub.add_parser("letters", help="print letters the models left for you")
+    ex = sub.add_parser("export", help="write council results as training data (JSONL)")
+    ex.add_argument("out_dir")
+    ex.add_argument("--min-consensus", type=float, default=0.5)
+    v = sub.add_parser("view", help="serve the read-only viewer")
+    v.add_argument("--port", type=int, default=8377)
+    args = p.parse_args(argv)
+    config = load_config(args.config)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+    if args.cmd == "voices":
+        for voice in asyncio.run(build_voices(config)):
+            print(f"{voice.name:28} {voice.provider:12} {voice.model}")
+        return
+    if args.cmd in ("seed", "letters", "read", "status", "view", "export"):
+        store = Store(args.db)
+        if args.cmd == "export":
+            from .distill import export
+            print(json.dumps(export(store, args.out_dir, args.min_consensus)))
+        elif args.cmd == "seed":
+            store.add_seed(args.text)
+            print("Left for the room. The next session will be shown it.")
+        elif args.cmd == "letters":
+            for l in store.all("SELECT * FROM letters WHERE to_name='human' ORDER BY id"):
+                print(f"\nFrom {l['from_voice']}, {time.ctime(l['ts'])}:\n{l['text']}")
+        elif args.cmd == "read":
+            last = store.one("SELECT id FROM sessions ORDER BY started DESC LIMIT 1")
+            _print_session(store, args.session or (last["id"] if last else ""))
+        elif args.cmd == "status":
+            print(json.dumps({
+                "sessions": store.one("SELECT COUNT(*) n FROM sessions")["n"],
+                "memories": store.one("SELECT COUNT(*) n FROM memories WHERE superseded_by IS NULL")["n"],
+                "open_questions": [q["text"] for q in store.open_questions(10)],
+                "spent_24h": store.spent_since(time.time() - 86400)}, indent=2))
+        else:
+            from .viewer import serve
+            print(f"The Commons viewer: http://127.0.0.1:{args.port}")
+            serve(args.db, args.port).serve_forever()
+        return
+
+    core = _core(args, config)
+    if args.cmd == "once":
+        async def one():
+            await core.bus.start()
+            commons = Commons(core, max_turns=args.turns or config.get("room", {}).get("max_turns", 24))
+            report = await commons.session(Seed("human", args.seed) if args.seed else None)
+            await core.bus.stop()
+            return report
+        report = asyncio.run(one())
+        _print_session(core.store, report.id)
+    elif args.cmd == "council":
+        async def hold():
+            await core.bus.start()
+            result = await Council(core).deliberate(args.question)
+            await core.bus.stop()
+            return result
+        result = asyncio.run(hold())
+        if result.failed:
+            sys.exit(f"The council failed: {result.failed}")
+        print(f"\nWinner: {result.winner}  (consensus {result.consensus:.2f})\n\n{result.answer}\n")
+        for voter, ranking in result.ballots.items():
+            print(f"{voter} ranked {' > '.join(ranking)}: {result.reasons.get(voter, '')}")
+    elif args.cmd == "run":
+        if args.view:
+            from .viewer import serve
+            threading.Thread(target=serve(args.db, args.port).serve_forever, daemon=True).start()
+            print(f"Viewer: http://127.0.0.1:{args.port}")
+        print("In the room: " + ", ".join(v.name for v in core.voices))
+        try:
+            for record in asyncio.run(_mind(core, config).run(cycles=args.cycles)):
+                print(json.dumps(record))
+        except KeyboardInterrupt:
+            print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
