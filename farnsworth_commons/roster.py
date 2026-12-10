@@ -22,6 +22,7 @@ from .voices import (GEMINI_BASE, GEMINI_KEYS, OPENAI_COMPATIBLE, AnthropicVoice
 
 # Anthropic first-party prices, USD per million tokens (input, output).
 CLAUDE = {
+    "claude-fable-5-2": (8.0, 40.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),

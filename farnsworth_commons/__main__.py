@@ -63,6 +63,10 @@ def main(argv=None) -> None:
     r.add_argument("--cycles", type=int, default=None, help="stop after this many activities")
     r.add_argument("--view", action="store_true", help="also serve the viewer")
     r.add_argument("--port", type=int, default=8377)
+    r.add_argument("--continuous", action="store_true",
+                   help="keep talking: only a few seconds of rest between sessions")
+    r.add_argument("--public-host", action="append", default=[],
+                   help="host name the viewer may be served under behind a proxy (repeatable)")
     o = sub.add_parser("once", help="hold one session now and print it")
     o.add_argument("--seed", default=None, help="a note to start from (default: the room chooses)")
     o.add_argument("--turns", type=int, default=None)
@@ -80,6 +84,7 @@ def main(argv=None) -> None:
     ex.add_argument("--min-consensus", type=float, default=0.5)
     v = sub.add_parser("view", help="serve the read-only viewer")
     v.add_argument("--port", type=int, default=8377)
+    v.add_argument("--public-host", action="append", default=[])
     args = p.parse_args(argv)
     config = load_config(args.config)
     for stream in (sys.stdout, sys.stderr):
@@ -113,7 +118,7 @@ def main(argv=None) -> None:
         else:
             from .viewer import serve
             print(f"The Commons viewer: http://127.0.0.1:{args.port}")
-            serve(args.db, args.port).serve_forever()
+            serve(args.db, args.port, public_hosts=tuple(args.public_host)).serve_forever()
         return
 
     core = _core(args, config)
@@ -141,11 +146,15 @@ def main(argv=None) -> None:
     elif args.cmd == "run":
         if args.view:
             from .viewer import serve
-            threading.Thread(target=serve(args.db, args.port).serve_forever, daemon=True).start()
+            threading.Thread(target=serve(args.db, args.port, public_hosts=tuple(
+                args.public_host)).serve_forever, daemon=True).start()
             print(f"Viewer: http://127.0.0.1:{args.port}")
         print("In the room: " + ", ".join(v.name for v in core.voices))
         try:
-            for record in asyncio.run(_mind(core, config).run(cycles=args.cycles)):
+            mind = _mind(core, config)
+            if args.continuous:
+                mind.rest_seconds = (5.0, 20.0)
+            for record in asyncio.run(mind.run(cycles=args.cycles)):
                 print(json.dumps(record))
         except KeyboardInterrupt:
             print("\nStopped.")

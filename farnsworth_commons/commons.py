@@ -26,7 +26,7 @@ HUMAN_NAMES = {"human", "operator", "timo", "the human", "the operator"}
 
 @dataclass
 class Seed:
-    kind: str = "open"      # human | question | juxtaposition | open
+    kind: str = "open"      # human | question | juxtaposition | open | hall
     text: str = ""
     ref: int = 0
 
@@ -52,6 +52,7 @@ class Commons:
         self.min_voices = min_voices
         self.turn_tokens = turn_tokens
         self.ratify = ratify
+        self._hall = False
 
     # -- what to talk about -------------------------------------------------
     def pick_seed(self) -> Seed:
@@ -59,6 +60,8 @@ class Commons:
         the room picks among its own open questions, two of its memories set side
         by side, or an open floor with no topic at all."""
         store, rng = self.core.store, self.core.rng
+        if store.pending_visitor_messages():
+            return Seed("hall")              # people are waiting in the Hall
         note = store.one("SELECT * FROM seeds WHERE used_session IS NULL ORDER BY id LIMIT 1")
         if note:
             return Seed("human", note["text"], note["id"])
@@ -106,6 +109,7 @@ class Commons:
         last_speaker = ""
         last_event = opened.id
         turn_no = 0
+        hall = self._hall = seed.kind == "hall"
 
         while True:
             if turn_no >= self.max_turns:
@@ -119,11 +123,22 @@ class Commons:
                 report.end_reason = reason
                 break
 
+            if hall:
+                for msg in core.store.take_visitor_messages(sid):
+                    who = f"visitor {msg['name']}"
+                    transcript.append((who, msg["text"]))
+                    core.store.add_utterance(sid, turn_no, who, "", "visitor", msg["text"])
+                    event = await core.bus.publish("hall.visitor", {"session": sid, "name": msg["name"],
+                                                   "text": msg["text"]}, "hall", 0.7, last_event)
+                    last_event = event.id
+                    passes_in_a_row = 0
+                    wants_rest.clear()
+
             voice = self._next_speaker(present, addressed, last_speaker, last_turn, quiet_until, turn_no)
             addressed = ""
             turn_no += 1
             prompt = self._prompt(voice, present, number, turn_no, seed, briefs[voice.name], transcript)
-            reply = await core.ask(voice, prompt, sid, self.turn_tokens)
+            reply = await core.ask(voice, prompt, sid, self.turn_tokens, hall=hall)
             last_turn[voice.name] = turn_no
 
             if not reply.ok:
@@ -224,6 +239,14 @@ class Commons:
     def _brief(self, voice: Voice, seed: Seed) -> str:
         """Things only this voice sees: relevant memory, its own notes, its letters."""
         store, parts = self.core.store, []
+        last = store.one("SELECT id, summary FROM sessions WHERE kind='commons' AND ended IS NOT NULL "
+                         "AND summary!='' ORDER BY started DESC LIMIT 1")
+        if last:
+            tail = store.all("SELECT voice, text FROM utterances WHERE session=? AND kind IN "
+                             "('speech','visitor') ORDER BY id DESC LIMIT 3", (last["id"],))[::-1]
+            parts.append("Where the previous session left off (its account, then its last turns):\n"
+                         + last["summary"] + "\n"
+                         + "\n".join(f"[{u['voice']}] {u['text'][:500]}" for u in tail))
         hits = self.core.memory.recall(seed.text, k=4) if seed.text else \
             self.core.memory.recent(3, kinds=["digest", "insight", "finding"])
         if hits:
@@ -242,7 +265,10 @@ class Commons:
     def _prompt(self, voice, present, number, turn_no, seed, brief, transcript) -> str:
         who = ", ".join(f"{v.name} ({v.model})" + (" — you" if v.name == voice.name else "")
                         for v in present)
-        if seed.kind == "human":
+        if seed.kind == "hall":
+            start = ("This session is in the Hall. People outside the room have come to speak "
+                     "with it; their messages are marked [visitor NAME].")
+        elif seed.kind == "human":
             start = ("The person who runs this system left a note for the room. It is a "
                      f"suggestion, not an assignment:\n{seed.text}")
         elif seed.kind == "question":
@@ -308,7 +334,7 @@ class Commons:
             ' "resolved": [ids of pinned questions this session actually answered]}\n'
             "Record only what was said. An empty list is a correct answer when nothing "
             "qualifies. Do not turn a single participant's remark into a conclusion of the room."),
-            sid, 1500)
+            sid, 1500, hall=self._hall)
         draft = find_json(draft_reply.text) if draft_reply.ok else None
         if not isinstance(draft, dict):
             report.summary = ""
@@ -331,7 +357,7 @@ class Commons:
                 "Which of these claims do you endorse as something the room actually arrived "
                 "at and that you believe? Reply with JSON only:\n"
                 '{"endorse": [numbers], "amend": "one sentence the account gets wrong or leaves '
-                'out, or empty"}'), sid, 500) for v in others])
+                'out, or empty"}'), sid, 500, hall=self._hall) for v in others])
             for v, r in zip(others, replies):
                 data = find_json(r.text) if r.ok else None
                 if not isinstance(data, dict):

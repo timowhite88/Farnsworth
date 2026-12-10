@@ -48,11 +48,11 @@ class Core:
         return self.store.add_question(text, asker, session)
 
     async def ask(self, voice: Voice, prompt: str, session: str,
-                  max_tokens: int = 1200) -> Reply:
+                  max_tokens: int = 1200, hall: bool = False) -> Reply:
         """One call to one voice, under the charter, counted against the budget."""
         reason = self.budget.exhausted(session)
         if reason:
             return Reply(stop="error", error=f"budget: {reason}")
-        reply = await voice.speak(system_prompt(voice.name, voice.model), prompt, max_tokens)
+        reply = await voice.speak(system_prompt(voice.name, voice.model, hall), prompt, max_tokens)
         self.budget.record(voice, reply, session)
         return reply

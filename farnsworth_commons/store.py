@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS seeds(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, text TEXT, author TEXT,
   used_session TEXT);
 
+CREATE TABLE IF NOT EXISTS visitor_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, name TEXT, text TEXT, session TEXT);
+
 CREATE TABLE IF NOT EXISTS council_requests(
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, question TEXT, asker TEXT,
   session TEXT, council_id TEXT);
@@ -179,6 +182,21 @@ class Store:
     def add_seed(self, text: str, author: str = "human") -> int:
         return self.run("INSERT INTO seeds(ts,text,author) VALUES(?,?,?)",
                         (time.time(), text, author))
+
+    # -- visitors (people speaking in the Hall) -------------------------------
+    def add_visitor_message(self, name: str, text: str) -> int:
+        return self.run("INSERT INTO visitor_messages(ts,name,text) VALUES(?,?,?)",
+                        (time.time(), name, text))
+
+    def pending_visitor_messages(self) -> list[dict]:
+        return self.all("SELECT * FROM visitor_messages WHERE session IS NULL ORDER BY id")
+
+    def take_visitor_messages(self, session: str) -> list[dict]:
+        rows = self.pending_visitor_messages()
+        if rows:
+            self.run(f"UPDATE visitor_messages SET session=? WHERE id IN "
+                     f"({','.join('?' * len(rows))})", (session, *[r["id"] for r in rows]))
+        return rows
 
     # -- ledger -------------------------------------------------------------
     def spend(self, voice: str, model: str, session: str, in_tokens: int,
