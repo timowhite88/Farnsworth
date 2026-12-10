@@ -138,10 +138,20 @@ class Commons:
             voice = self._next_speaker(present, addressed, last_speaker, last_turn, quiet_until, turn_no)
             addressed = ""
             turn_no += 1
-            prompt = self._prompt(voice, present, number, turn_no, seed, briefs[voice.name], transcript)
+            embodied = bool(core.deck and core.deck.active(hall))
+            scene = ""
+            if embodied:
+                waiting = "\n".join(f"  action {a['id']}: {a['body']}.{a['action']} {a['args']} from "
+                                    f"{a['proposer']} ({'needs a second' if a['status'] == 'pending' else 'waiting for the operator'})"
+                                    for a in core.deck.pending())
+                scene = ("\n\nThe room's body:\n" + core.deck.manifest()
+                         + "\nReadings just now:\n" + await core.deck.observe_all()
+                         + ("\nActions waiting:\n" + waiting if waiting else ""))
+            prompt = self._prompt(voice, present, number, turn_no, seed, briefs[voice.name],
+                                  transcript) + scene
             delta = None
             if voice.thread is not None:
-                delta = self._delta(voice, turn_no, transcript[seen[voice.name]:]) \
+                delta = self._delta(voice, turn_no, transcript[seen[voice.name]:]) + scene \
                     if voice.name in seen else ""
             mark = len(transcript)
             reply = await core.ask(voice, prompt, sid, self.turn_tokens, hall=hall, delta=delta)
@@ -166,6 +176,16 @@ class Commons:
 
             turn = parse_turn(reply.text)
             self._record_moves(voice, turn, sid, report, [v.name for v in present])
+            if embodied:
+                # Halts first: a turn that both halts and acts must end halted.
+                notes = [await core.deck.halt(voice.name, b) for b in turn.halts]
+                notes += [await core.deck.second(voice.name, n) for n in turn.seconds]
+                notes += [await core.deck.propose(voice.name, name, args, sid) for name, args in turn.acts]
+                for note in notes:
+                    transcript.append(("room", note))
+                    core.store.add_utterance(sid, turn_no, "room", "", "action", note)
+                    await core.bus.publish("body.action", {"session": sid, "voice": voice.name,
+                                           "text": note}, "deck", 0.8, last_event)
 
             if turn.speech:
                 passes_in_a_row = 0

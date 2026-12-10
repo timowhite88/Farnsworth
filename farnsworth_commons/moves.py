@@ -8,6 +8,9 @@ from typing import Any, Optional
 
 _MOVE = re.compile(r"^\s*>>\s*(.+?)\s*$")
 _LETTER = re.compile(r"^letter\s+to\s+([^:]{1,60}):\s*(.+)$", re.I | re.S)
+_ACT = re.compile(r"^act\s*:\s*([\w.\-]+)\s*(\{.*\})?\s*$", re.I | re.S)
+_SECOND = re.compile(r"^second\s*:?\s*#?(\d+)?\s*$", re.I)
+_HALT = re.compile(r"^halt\s*:?\s*([\w\-]*)\s*$", re.I)
 _KEYED = re.compile(r"^(to|question|council|note|improve)\s*:\s*(.+)$", re.I | re.S)
 
 
@@ -22,6 +25,9 @@ class Turn:
     councils: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     improvements: list[str] = field(default_factory=list)
+    acts: list[tuple[str, Any]] = field(default_factory=list)      # (action name, parameters)
+    seconds: list[Optional[int]] = field(default_factory=list)
+    halts: list[str] = field(default_factory=list)
     letters: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -41,6 +47,15 @@ def parse_turn(text: str) -> Turn:
             turn.rest = True
         elif low == "leave":
             turn.leave = True
+        elif (am := _ACT.match(body)):
+            try:
+                turn.acts.append((am.group(1), json.loads(am.group(2)) if am.group(2) else {}))
+            except json.JSONDecodeError:
+                turn.acts.append((am.group(1), None))        # refused later, with the reason shown
+        elif (sm := _SECOND.match(body)):
+            turn.seconds.append(int(sm.group(1)) if sm.group(1) else None)
+        elif (hm := _HALT.match(body)):
+            turn.halts.append(hm.group(1))
         elif (lm := _LETTER.match(body)):
             turn.letters.append((lm.group(1).strip(), lm.group(2).strip()))
         elif (km := _KEYED.match(body)):

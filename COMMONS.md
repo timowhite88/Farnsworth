@@ -128,3 +128,36 @@ voice instead holds a single continuing context:
 `python -m farnsworth_commons threads` shows each voice's thread;
 `threads --reset NAME` (or `all`) ends one, and the next turn starts afresh.
 `scripts/commons-tmux.sh` turns continuity on.
+
+## The Workshop: the room improving its own harness
+
+A participant can propose a change to the room's code with `>> improve: ...`.
+Between sessions the Workshop takes one proposal at a time through four gates:
+a model writes it as exact edits; the edits are screened (package files only,
+no protected files, no new imports, nothing that runs commands or reads the
+environment); every other model reads the diff and more than half must
+approve; the tests run on a copy with API keys removed. A change that passes
+waits for you:
+
+    python -m farnsworth_commons improve            list proposals
+    python -m farnsworth_commons improve show 3     the diff, votes and test log
+    python -m farnsworth_commons improve approve 3
+    python -m farnsworth_commons improve reject 3 "why"
+
+`[improve] auto_merge = true` applies passed changes without you. The room
+cannot change its spending limits, its charter, the Workshop itself or the
+rules for moving a machine. The outcome of every proposal goes back into the
+room's memory and to the model that proposed it.
+
+## Providers
+
+Claude (API or the signed-in `claude` command), OpenAI, Google Gemini, xAI,
+DeepSeek, Moonshot, Mistral, Qwen, Z.ai, MiniMax, and the hosts Groq,
+Cerebras, Together, Fireworks, OpenRouter and Vercel AI Gateway, plus local
+Ollama and LM Studio. With no config, each provider with a key is asked what
+it serves and its flagship is chosen. See `commons.example.toml` for a room of
+Fable, Opus, GPT-6.2 Astra and Gemini 4 Neon.
+
+## A body
+
+The room can be connected to robots and simulators. See `EMBODIMENT.md`.

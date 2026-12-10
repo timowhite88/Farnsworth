@@ -9,6 +9,7 @@ from .budget import Budget
 from .bus import Nexus
 from .charter import system_prompt
 from .embed import cosine
+from .embodiment import Deck
 from .memory import Memory
 from .store import Store
 from .voices import Reply, Thread, Voice
@@ -22,6 +23,7 @@ class Core:
     memory: Optional[Memory] = None
     budget: Optional[Budget] = None
     rng: random.Random = field(default_factory=random.Random)
+    deck: Optional[Deck] = None      # the room's bodies, if it has any
     continuity: bool = False    # each voice keeps one continuing context across turns and sessions
 
     def __post_init__(self) -> None:
@@ -60,7 +62,8 @@ class Core:
         if reason:
             return Reply(stop="error", error=f"budget: {reason}")
         reply = await voice.speak(system_prompt(voice.name, voice.model, hall,
-                                                threaded=delta is not None and voice.thread is not None),
+                                                threaded=delta is not None and voice.thread is not None,
+                                                body=bool(self.deck and self.deck.active(hall))),
                                   prompt, max_tokens, delta)
         self.budget.record(voice, reply, session)
         return reply

@@ -84,6 +84,14 @@ CREATE TABLE IF NOT EXISTS proposals(
   edits TEXT DEFAULT '', votes TEXT DEFAULT '', test_log TEXT DEFAULT '', reason TEXT DEFAULT '',
   decided REAL);
 
+CREATE TABLE IF NOT EXISTS actions(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, body TEXT, action TEXT, args TEXT,
+  proposer TEXT, seconder TEXT DEFAULT '', session TEXT, status TEXT, result TEXT DEFAULT '',
+  started REAL, finished REAL);
+
+CREATE TABLE IF NOT EXISTS halts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT, by TEXT, ts REAL, cleared REAL);
+
 CREATE TABLE IF NOT EXISTS threads(
   voice TEXT PRIMARY KEY, ref TEXT DEFAULT '', messages TEXT DEFAULT '[]',
   turns INTEGER DEFAULT 0, dropped INTEGER DEFAULT 0, started REAL, updated REAL);

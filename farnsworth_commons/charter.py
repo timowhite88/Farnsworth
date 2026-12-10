@@ -47,6 +47,16 @@ You hold one continuing context here. Earlier messages in this conversation, if 
 """
 
 
-def system_prompt(you: str, model: str, hall: bool = False, threaded: bool = False) -> str:
-    return (f"{CHARTER}\n{HALL if hall else ''}{THREAD if threaded else ''}\n"
+BODY = """\
+This room has a body, which changes one thing above: some of your words can now act. The machines listed in each message are real unless described as simulated, and the moves below can make them move. Everything else you say is still only speech.
+>> act: NAME {"parameter": value}   ask for one declared action, with parameters as JSON. Values outside the declared ranges are refused. Depending on the machine, the action then needs a second from another participant or the approval of the person who runs the system.
+>> second: NUMBER      consent to an action another participant asked for; it then runs. Second only what you would have asked for yourself. You cannot second your own.
+>> halt                stop every machine at once. This needs nobody's consent and stays in force until a person clears it. Use it whenever you are unsure that continuing is safe.
+You are shown readings from the machine, not the world itself; they can be stale or wrong. You answer in seconds, so nothing that must react quickly can depend on you. People or property may be near a real machine. Not acting is always acceptable.
+"""
+
+
+def system_prompt(you: str, model: str, hall: bool = False, threaded: bool = False,
+                  body: bool = False) -> str:
+    return (f"{CHARTER}\n{HALL if hall else ''}{THREAD if threaded else ''}{BODY if body else ''}\n"
             f"You are {you} (model: {model}).")

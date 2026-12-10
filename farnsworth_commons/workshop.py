@@ -40,8 +40,8 @@ from .moves import find_json
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent
 # The room may not rewrite its spending limits, what participants are told,
-# or the gate that judges its own changes.
-PROTECTED = {"budget.py", "charter.py", "workshop.py", "__main__.py"}
+# the gate that judges its own changes, or the rules for moving a machine.
+PROTECTED = {"budget.py", "charter.py", "workshop.py", "__main__.py", "embodiment.py"}
 BANNED_CALLS = {"eval", "exec", "compile", "__import__", "breakpoint", "input"}
 BANNED_ATTRS = {"system", "popen", "spawn", "fork", "remove", "unlink", "rmtree", "rmdir",
                 "create_subprocess_exec", "create_subprocess_shell", "environ", "getenv"}

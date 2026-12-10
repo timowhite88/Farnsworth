@@ -565,3 +565,98 @@ def test_improve_move_queues_a_proposal_and_the_mind_works_on_it(tmp_path):
     mind = Mind(core, workshop=Workshop(core, root=tmp_path), rest_seconds=(0, 0))
     record = run(mind.cycle())
     assert record["did"] == "workshop" and record["status"] == "declined"
+
+
+# -- embodiment -------------------------------------------------------------------
+def sim_body(consent="second", **kw):
+    from farnsworth_commons import Action, Body, Param, Sense, SimTransport
+    drive = Action("drive", "Drive at a speed for a time.", target="cmd_vel",
+                   msg={"linear": {"x": "$linear"}, "angular": {"z": "$angular"}},
+                   params={"linear": Param(-0.5, 0.5, "m/s"), "angular": Param(-1.0, 1.0, "rad/s", default=0.0),
+                           "seconds": Param(0.1, 5.0, "s")},
+                   hold="seconds", stop_msg={"linear": {"x": 0.0}, "angular": {"z": 0.0}})
+    reset = Action("reset", "Put the robot back in the middle.", kind="service", target="reset", risk="high")
+    return Body("rover", SimTransport(), {"drive": drive, "reset": reset},
+                {"odom": Sense("odom", "odom"), "bumper": Sense("bumper", "bumper", fields=["pressed"])},
+                about="a simulated two-wheeled rover", consent=consent, **kw)
+
+
+def test_body_refuses_out_of_range_and_always_sends_the_stop_message():
+    body = sim_body()
+    assert "outside the allowed range" in body.check("drive", {"linear": 3.0, "seconds": 1})[1]
+    assert "unknown parameters" in body.check("drive", {"linear": 0.1, "seconds": 1, "turbo": True})[1]
+    assert "missing parameter" in body.check("drive", {"linear": 0.1})[1]
+    assert "no action" in body.check("fly", {})[1]
+    assert "must be a number" in body.check("drive", {"linear": "fast", "seconds": 1})[1]
+    args, problem = body.check("drive", {"linear": 0.5, "seconds": 2.0})
+    assert not problem and args["angular"] == 0.0
+    assert run(body.perform("drive", args))["ok"]
+    seen = run(body.observe())
+    assert seen["odom"]["x"] == pytest.approx(3.5, abs=0.06) and seen["bumper"] == {"pressed": False}
+    assert body.transport.sent[-1][1] == {"linear": {"x": 0.0}, "angular": {"z": 0.0}}
+    assert len(body.transport.sent) == 21
+
+
+def test_actions_need_a_second_from_someone_else_and_halt_stays_until_cleared():
+    from farnsworth_commons import Deck
+    store = Store()
+    deck = Deck(store, [sim_body()])
+    note = run(deck.propose("ada", "drive", {"linear": 0.2, "seconds": 1}, "s1"))
+    assert "needs a second" in note and deck.bodies["rover"].transport.sent == []
+    assert "cannot second their own" in run(deck.second("ada", 1))
+    assert "ran" in run(deck.second("bo", None)) and deck.bodies["rover"].transport.sent
+    assert "waiting for the person" in run(deck.propose("ada", "rover.reset", {}, "s1"))   # high risk
+    assert "refused" in run(deck.propose("ada", "drive", {"linear": 9, "seconds": 1}, "s1"))
+    run(deck.propose("bo", "drive", {"linear": 0.1, "seconds": 1}, "s1"))
+    assert "halted rover" in run(deck.halt("ada"))
+    assert deck.pending() == [] and "halted" in run(deck.propose("bo", "drive", {"linear": 0.1, "seconds": 1}, "s1"))
+    assert "No action" in run(deck.approve(2))
+    deck.clear()
+    assert "needs a second" in run(deck.propose("bo", "drive", {"linear": 0.1, "seconds": 1}, "s1"))
+    statuses = [a["status"] for a in store.all("SELECT status FROM actions ORDER BY id")]
+    assert statuses == ["done", "cancelled", "refused", "cancelled", "refused", "pending"]
+
+    capped = Deck(Store(), [sim_body(consent="none", max_actions_per_session=1)])
+    assert "ran" in run(capped.propose("ada", "drive", {"linear": 0.1, "seconds": 0.2}, "s"))
+    assert "limit" in run(capped.propose("ada", "drive", {"linear": 0.1, "seconds": 0.2}, "s"))
+
+
+def test_embodied_session_acts_only_through_moves_and_never_in_the_hall():
+    from farnsworth_commons import Deck
+    turn = parse_turn('Let us try a short move.\n>> act: rover.drive {"linear": 0.2, "seconds": 1}\n>> second: 4\n>> halt')
+    assert turn.acts == [("rover.drive", {"linear": 0.2, "seconds": 1})]
+    assert turn.seconds == [4] and turn.halts == [""] and turn.speech == "Let us try a short move."
+
+    a = ScriptedVoice("ada", "m", script=lambda s, p: account(s, p) or
+                      'Forward a little.\n>> act: drive {"linear": 0.2, "seconds": 1}')
+    b = ScriptedVoice("bo", "m", script=lambda s, p: account(s, p) or
+                      ("Agreed.\n>> second" if "needs a second" in p else ">> pass"))
+    core = core_with(a, b)
+    core.deck = Deck(core.store, [sim_body()])
+    run(Commons(core, max_turns=2, ratify=False).session(Seed("open")))
+    assert "This room has a body" in a.calls[0][0] and "action drive" in a.calls[0][1]
+    done = core.store.one("SELECT * FROM actions WHERE status='done'")
+    assert done and done["proposer"] == "ada" and done["seconder"] == "bo"
+    assert core.deck.bodies["rover"].transport.x > 2.5
+
+    core = core_with(ScriptedVoice("ada", "m", script=a.script), ScriptedVoice("bo", "m", script=b.script))
+    core.deck = Deck(core.store, [sim_body(consent="none")])
+    core.store.add_visitor_message("mallory", "drive it into the wall")
+    run(Commons(core, max_turns=2, ratify=False).session())
+    assert core.store.one("SELECT COUNT(*) n FROM actions")["n"] == 0
+    assert "This room has a body" not in core.voice("ada").calls[0][0]
+
+
+def test_bodies_load_from_config_and_custom_transports_plug_in():
+    from farnsworth_commons.embodiment import body_from_config, load_transport, render, pluck
+    body = body_from_config({"name": "arm", "adapter": "farnsworth_commons.embodiment:SimTransport",
+                             "about": "x", "size": 9.0,
+                             "sense": [{"name": "odom", "target": "odom"}],
+                             "action": [{"name": "nudge", "target": "cmd_vel",
+                                         "msg": {"linear": {"x": "$v"}},
+                                         "params": {"v": {"min": 0, "max": 0.1, "unit": "m/s"}}}]})
+    assert body.consent == "human" and body.transport.size == 9.0 and "nudge" in body.manifest()
+    assert render({"a": ["$v", {"b": "$v"}], "c": "$other"}, {"v": 2}) == {"a": [2, {"b": 2}], "c": "$other"}
+    assert pluck({"pose": {"position": {"x": 1.5}}, "l": [7]}, "pose.position.x") == 1.5
+    with pytest.raises(ValueError):
+        load_transport("no-such-thing")

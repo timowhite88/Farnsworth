@@ -27,7 +27,14 @@ def _core(args, config) -> Core:
                     daily_tokens=limits.get("daily_tokens", 2_000_000),
                     session_tokens=limits.get("session_tokens", 150_000))
     on = getattr(args, "continuity", False) or config.get("room", {}).get("continuity", False)
-    return Core(store=store, voices=voices, budget=budget, continuity=bool(on))
+    return Core(store=store, voices=voices, budget=budget, continuity=bool(on), deck=_deck(store, config))
+
+
+def _deck(store: Store, config: dict):
+    from .embodiment import Deck, body_from_config
+    bodies = [body_from_config(b) for b in config.get("body", [])]
+    return Deck(store, bodies, allow_in_hall=bool(config.get("embodiment", {}).get("allow_in_hall", False))) \
+        if bodies else None
 
 
 def _mind(core: Core, config: dict) -> Mind:
@@ -82,6 +89,10 @@ def main(argv=None) -> None:
     im.add_argument("action", nargs="?", default="list", choices=["list", "show", "approve", "reject"])
     im.add_argument("number", nargs="?", type=int)
     im.add_argument("reason", nargs="?", default="")
+    bd = sub.add_parser("body", help="the room's machines: what they did, approve, halt, clear")
+    bd.add_argument("action", nargs="?", default="log",
+                    choices=["log", "show", "approve", "decline", "halt", "clear"])
+    bd.add_argument("target", nargs="?", default="", help="an action number, or a body name")
     th = sub.add_parser("threads", help="show each voice's continuing context")
     th.add_argument("--reset", default=None, metavar="VOICE", help="end one voice's thread ('all' for every voice)")
     c = sub.add_parser("council", help="hold a council on a question")
@@ -109,7 +120,7 @@ def main(argv=None) -> None:
         for voice in asyncio.run(build_voices(config)):
             print(f"{voice.name:28} {voice.provider:12} {voice.model}")
         return
-    if args.cmd in ("seed", "letters", "read", "status", "view", "export", "threads", "improve"):
+    if args.cmd in ("seed", "letters", "read", "status", "view", "export", "threads", "improve", "body"):
         store = Store(args.db)
         if args.cmd == "export":
             from .distill import export
@@ -129,6 +140,31 @@ def main(argv=None) -> None:
             else:
                 for p in store.all("SELECT * FROM proposals ORDER BY id"):
                     print(f"{p['id']:4} [{p['status']:8}] {p['proposer']}: {p['text'][:110]}")
+        elif args.cmd == "body":
+            deck = _deck(store, config)
+            if args.action == "clear":
+                store.run("UPDATE halts SET cleared=? WHERE cleared IS NULL AND (?='' OR body=?)",
+                          (time.time(), args.target, args.target))
+                print("Halt cleared. The room may act again.")
+            elif args.action == "decline" and args.target.isdigit():
+                store.run("UPDATE actions SET status='declined', seconder='human', result='declined' "
+                          "WHERE id=? AND status IN ('pending','needs-human')", (int(args.target),))
+                print(f"Action {args.target} declined.")
+            elif args.action in ("show", "approve", "halt") and not deck:
+                print("No body is configured. Add a [[body]] section to commons.toml.")
+            elif args.action == "show":
+                print(deck.manifest() + "\n\n" + asyncio.run(deck.observe_all()))
+            elif args.action == "approve" and args.target.isdigit():
+                print(asyncio.run(deck.approve(int(args.target))))
+            elif args.action == "halt":
+                print(asyncio.run(deck.halt("human", args.target)))
+            else:
+                for h in store.all("SELECT * FROM halts WHERE cleared IS NULL"):
+                    print(f"HALTED: {h['body']} by {h['by']} at {time.ctime(h['ts'])}")
+                for a in store.all("SELECT * FROM actions ORDER BY id DESC LIMIT 40")[::-1]:
+                    print(f"{a['id']:4} [{a['status']:11}] {a['body']}.{a['action']} {a['args']} "
+                          f"from {a['proposer']}" + (f", {a['seconder']}" if a["seconder"] else "")
+                          + (f"\n       {a['result'][:200]}" if a["result"] else ""))
         elif args.cmd == "threads":
             if args.reset:
                 n = store.run("UPDATE threads SET ref='', messages='[]', turns=0, dropped=0, started=? "

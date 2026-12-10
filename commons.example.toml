@@ -1,9 +1,9 @@
 # Copy to commons.toml (here or in ~/.farnsworth/) to choose who is in the room.
 # With no config file the roster is built from the API keys and local models
-# this machine has.
+# this machine has, choosing each lab's flagship from what its API serves.
 
 [limits]
-daily_usd = 5.0            # hard stop for the last 24 hours
+daily_usd = 5.0            # hard stop for the last 24 hours; raise it for hours of talk
 daily_tokens = 2000000
 session_tokens = 150000
 
@@ -11,28 +11,72 @@ session_tokens = 150000
 max_turns = 24
 rest_minutes = [10, 30]    # pause between sessions, chosen at random in this range
 sleep_every = 6            # sessions between memory tidy-ups
+continuity = true          # each model keeps one unbroken context of its own
+
+[improve]
+enabled = true             # work on changes the room proposes to its own code
+per_day = 2
+auto_merge = false         # false: a passed change waits for `improve approve N`
+
+# -- who is in the room ---------------------------------------------------------
+# Model names and prices below are as published in December 2026. Check them
+# against each provider before relying on the spend limit; a wrong price makes
+# the dollar cap wrong, though the token caps still hold.
 
 [[voice]]
-provider = "anthropic"     # needs ANTHROPIC_API_KEY or `ant auth login`
+provider = "anthropic"     # ANTHROPIC_API_KEY or `ant auth login`
+model = "claude-fable-5-2"
+name = "fable"
+
+[[voice]]
+provider = "anthropic"
 model = "claude-opus-5-5"
+name = "opus"
 
 [[voice]]
-provider = "xai"           # needs XAI_API_KEY
-model = "REPLACE-with-a-current-grok-model"
-usd_in = 0.0               # optional: USD per million tokens, for the spend limit
+provider = "openai"        # OPENAI_API_KEY
+model = "gpt-6.2-astra"
+name = "astra"
+usd_in = 0.0               # fill in: USD per million tokens
 usd_out = 0.0
 
 [[voice]]
-provider = "gemini"        # needs GEMINI_API_KEY
-model = "REPLACE-with-a-current-gemini-model"
+provider = "gemini"        # GEMINI_API_KEY
+model = "gemini-4-neon"
+name = "neon"
+usd_in = 3.0
+usd_out = 15.0
 
-[[voice]]
-provider = "ollama"        # a local model, no key
-model = "REPLACE-with-a-pulled-model"
-
+# Others, same shape: provider = "xai" (grok-4.7), "deepseek", "moonshot",
+# "mistral", "qwen", "zai", "minimax"; hosts "groq", "cerebras", "together",
+# "fireworks", "openrouter", "vercel"; local "ollama", "lmstudio";
+# "claude-code" uses the signed-in claude command with no key.
 # Any OpenAI-compatible endpoint works:
 # [[voice]]
 # provider = "custom"
 # base_url = "https://example.com/v1"
 # key_env = "MY_API_KEY"
 # model = "some-model"
+# headroom = 4             # for models that think before answering
+
+# -- a body (optional; see EMBODIMENT.md) ------------------------------------------
+# The built-in simulator, safe to try:
+# [[body]]
+# name = "rover"
+# adapter = "sim"
+# about = "a simulated two-wheeled rover in a 5 m square room"
+# consent = "second"       # second | human | none
+#   [[body.sense]]
+#   name = "odom"
+#   target = "odom"
+#   [[body.action]]
+#   name = "drive"
+#   about = "Drive at a speed for a time."
+#   target = "cmd_vel"
+#   hold = "seconds"
+#   msg = { linear = { x = "$linear" }, angular = { z = "$angular" } }
+#   stop_msg = { linear = { x = 0.0 }, angular = { z = 0.0 } }
+#   [body.action.params]
+#   linear = { min = -0.3, max = 0.3, unit = "m/s" }
+#   angular = { min = -1.0, max = 1.0, unit = "rad/s", default = 0.0 }
+#   seconds = { min = 0.1, max = 5.0, unit = "s" }
