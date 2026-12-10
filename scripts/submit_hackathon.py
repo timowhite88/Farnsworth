@@ -4,7 +4,8 @@ import json
 import sys
 
 API_BASE = "https://agents.colosseum.com/api"
-API_KEY = "REMOVED_SECRET"
+import os
+API_KEY = os.environ.get("COLOSSEUM_API_KEY", "")
 
 HEADERS = {
     "Authorization": f"Bearer {API_KEY}",

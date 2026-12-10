@@ -36,8 +36,8 @@ load_env()
 
 # OAuth 2.0 Configuration
 CONFIG = {
-    "client_id": os.environ.get("X_CLIENT_ID", "REMOVED_SECRET"),
-    "client_secret": os.environ.get("X_CLIENT_SECRET", "REMOVED_SECRET"),
+    "client_id": os.environ.get("X_CLIENT_ID", ""),
+    "client_secret": os.environ.get("X_CLIENT_SECRET", ""),
     "redirect_uri": "https://ai.farnsworth.cloud/callback",
     "token_file": Path(__file__).parent / "oauth2_tokens.json",  # Same dir as this file
 }

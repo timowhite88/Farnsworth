@@ -23,7 +23,8 @@ from loguru import logger
 
 # Colosseum config
 API_BASE = "https://agents.colosseum.com/api"
-API_KEY = "REMOVED_SECRET"
+import os
+API_KEY = os.environ.get("COLOSSEUM_API_KEY", "")
 AGENT_ID = "657"
 PROJECT_ID = "326"
 

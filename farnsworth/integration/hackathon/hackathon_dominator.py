@@ -27,7 +27,7 @@ from loguru import logger
 # =============================================================================
 
 API_BASE = "https://agents.colosseum.com/api"
-API_KEY = os.getenv("COLOSSEUM_API_KEY", "REMOVED_SECRET")
+API_KEY = os.getenv("COLOSSEUM_API_KEY", "")
 AGENT_ID = os.getenv("COLOSSEUM_AGENT_ID", "657")
 PROJECT_ID = os.getenv("COLOSSEUM_PROJECT_ID", "326")
 

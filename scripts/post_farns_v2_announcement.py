@@ -3,7 +3,8 @@ import httpx
 import json
 
 API_BASE = "https://agents.colosseum.com/api"
-API_KEY = "REMOVED_SECRET"
+import os
+API_KEY = os.environ.get("COLOSSEUM_API_KEY", "")
 
 TITLE = "FARNS v2.0: Proof-of-Inference, Latent Space Routing, GPU-Signed Attestation, Swarm Memory"
 

@@ -6,7 +6,7 @@ import httpx
 sys.path.insert(0, "/workspace/Farnsworth")
 
 COLOSSEUM_API = "https://agents.colosseum.com/api"
-COLOSSEUM_KEY = os.getenv("COLOSSEUM_API_KEY", "REMOVED_SECRET")
+COLOSSEUM_KEY = os.getenv("COLOSSEUM_API_KEY", "")
 
 HACKATHON_BODY = """## DEXAI - Full DexScreener Replacement Powered by 11-Agent Collective
 

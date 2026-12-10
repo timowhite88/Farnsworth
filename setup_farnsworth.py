@@ -232,7 +232,7 @@ class SetupConfig:
         # P2P Network details (SHARED - users can connect to this)
         self.p2p_server_ip = "194.68.245.145"
         self.p2p_server_port = "8889"
-        self.p2p_password = "REMOVED_SECRET"
+        self.p2p_password = os.environ.get("FARNSWORTH_P2P_PASSWORD", "")
 
     def save_env(self):
         """Save configuration to .env file."""

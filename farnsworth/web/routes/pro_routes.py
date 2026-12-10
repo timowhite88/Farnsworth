@@ -30,7 +30,7 @@ USERS_FILE = DATA_DIR / "users.json"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # Simple JWT-like token (HMAC-based, no external deps)
-SECRET_KEY = os.environ.get("PRO_SECRET_KEY", "REMOVED_SECRET")
+SECRET_KEY = os.environ.get("PRO_SECRET_KEY", "")
 
 # OAuth state storage (in-memory, cleared on restart)
 _oauth_states = {}
